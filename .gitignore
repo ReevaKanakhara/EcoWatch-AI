@@ -205,3 +205,16 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# --- EcoWatch AI Custom Ignore ---
+# Machine Learning Model Binary files
+*.keras
+*.h5
+*.tflite
+*.pb
+
+# Large Data Exports from GEE
+/data/
+/temp/
+*.npy
+*.npz
