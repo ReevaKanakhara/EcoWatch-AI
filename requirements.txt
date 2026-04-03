@@ -1,0 +1,9 @@
+tensorflow==2.15.0
+earthengine-api
+fastapi
+uvicorn
+streamlit
+geemap
+numpy
+scikit-image
+matplotlib
