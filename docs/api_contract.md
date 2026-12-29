@@ -1,4 +1,4 @@
-# EcoWatch AI: API contract (version 1)
+# EcoWatch AI: API contract (version 2)
 
 This is the agreement between the backend (Reeva) and the frontend (Simoli).
 If something here needs to change, both of you agree first and update this file.
@@ -14,7 +14,7 @@ Backend address while developing: `http://127.0.0.1:8000`
 ```json
 {
   "status": "ok",
-  "model_loaded": true,
+  "model_loaded": false,
   "earth_engine_connected": true
 }
 ```
@@ -42,10 +42,11 @@ Backend address while developing: `http://127.0.0.1:8000`
 ```json
 {
   "status": "ok",
+  "method": "ndvi_baseline",
   "area_hectares": 454.0,
   "loss_hectares": 6.2,
   "loss_percent": 1.4,
-  "confidence": { "score": 0.71, "level": "medium" },
+  "confidence": null,
   "cloud": {
     "before_clear_percent": 96,
     "after_clear_percent": 88,
@@ -64,7 +65,7 @@ Backend address while developing: `http://127.0.0.1:8000`
         "properties": {
           "id": 1,
           "hectares": 6.2,
-          "label": "too_early"
+          "label": "unclassified"
         },
         "geometry": {
           "type": "Polygon",
@@ -86,11 +87,12 @@ Backend address while developing: `http://127.0.0.1:8000`
 
 | Field | Meaning |
 |---|---|
-| `confidence.score` | How sure the model is, from 0 to 1. It is not the model's accuracy. |
-| `confidence.level` | `low`, `medium` or `high` |
+| `method` | `ndvi_baseline` now (no AI). It will change when the trained model is used. |
+| `confidence` | `null` for now. With the model: `{ "score": 0 to 1, "level": "low", "medium" or "high" }`. The score is not accuracy. |
+| `images` | Temporary links to the pictures. `mask_url` is the after picture with loss in red. |
 | `cloud.warning` | `null`, or a sentence to show the user |
 | `patches` | The places where forest loss was found. The list is empty if none was found. |
-| `label` | `jhum`, `lasting_loss` or `too_early` |
+| `label` | `unclassified` for now. Later `jhum`, `lasting_loss` or `too_early`. |
 
 ## 3. Errors
 

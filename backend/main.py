@@ -1,117 +1,146 @@
-import ee
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-import tensorflow as tf
-import tensorflow.keras.backend as K
-import numpy as np
+"""EcoWatch AI backend."""
+
+import logging
+import math
 import os
+from contextlib import asynccontextmanager
+from datetime import date
 
-app = FastAPI(title="EcoWatch AI API")
+import ee
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
+from analysis import TooCloudyError, run_analysis
+from satellite import PROJECT_ID
+
+MAX_SIDE_KM = 5.0
+ALLOWED_ORIGINS = os.environ.get(
+    "ALLOWED_ORIGINS", "http://localhost:3000"
+).split(",")
+
+log = logging.getLogger("ecowatch")
+state = {"earth_engine": False}
+
+
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        ee.Initialize(project=PROJECT_ID)
+        state["earth_engine"] = True
+    except Exception:
+        log.exception("Earth Engine did not start")
+    yield
+
+
+app = FastAPI(title="EcoWatch AI API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
-#1. ARCHITECTURAL COMPONENTS
 
-class AttentionGate(tf.keras.layers.Layer):
-    """EcoWatch Attention Gate optimized for vegetation health features."""
-    def __init__(self, filters, **kwargs):
-        super(AttentionGate, self).__init__(**kwargs)
-        self.filters = filters
+class Area(BaseModel):
+    west: float = Field(ge=-180, le=180)
+    south: float = Field(ge=-80, le=80)
+    east: float = Field(ge=-180, le=180)
+    north: float = Field(ge=-80, le=80)
 
-    def build(self, input_shape):
-        self.W_g = tf.keras.layers.Conv2D(self.filters, 1, padding='same', use_bias=True)
-        self.W_x = tf.keras.layers.Conv2D(self.filters, 1, padding='same', use_bias=True)
-        self.psi = tf.keras.layers.Conv2D(1, 1, padding='same', use_bias=True)
-        self.relu = tf.keras.layers.ReLU()
-        self.sigmoid = tf.keras.layers.Activation('sigmoid')
-        super(AttentionGate, self).build(input_shape)
 
-    def call(self, inputs):
-        g, x = inputs
-        g1 = self.W_g(g)
-        x1 = self.W_x(x)
-        psi = self.relu(g1 + x1)
-        psi = self.psi(psi)
-        psi = self.sigmoid(psi)
-        return x * psi
+class Period(BaseModel):
+    start: date
+    end: date
 
-    def get_config(self):
-        config = super(AttentionGate, self).get_config()
-        config.update({'filters': self.filters})
-        return config
 
-#2. CUSTOM LOSS FUNCTIONS 
+class AnalyzeRequest(BaseModel):
+    area: Area
+    before: Period
+    after: Period
 
-def dice_coefficient(y_true, y_pred, smooth=1e-6):
-    y_true_f = K.flatten(y_true)
-    y_pred_f = K.flatten(y_pred)
-    intersection = K.sum(y_true_f * y_pred_f)
-    return (2. * intersection + smooth) / (K.sum(y_true_f) + K.sum(y_pred_f) + smooth)
-
-def combined_loss(y_true, y_pred):
-    focal = tf.keras.losses.BinaryFocalCrossentropy(alpha=0.25, gamma=2.0)(y_true, y_pred)
-    dice = 1 - dice_coefficient(y_true, y_pred)
-    return 0.5 * focal + 0.5 * dice
-
-#3. SYSTEM INITIALIZATION
-
-PROJECT_ID = 'ecowatch-ai-2026'
-MODEL_NAME = 'ecowatch_v1_final.keras'
-model = None
-
-@app.on_event("startup")
-async def startup_gee():
-    try:
-        ee.Initialize(project=PROJECT_ID)
-        print(f"GEE Backend Online - {PROJECT_ID}")
-    except Exception as e:
-        print(f"GEE Initialization Note: {e}")
-
-if os.path.exists(MODEL_NAME):
-    try:
-        model = tf.keras.models.load_model(
-            MODEL_NAME,
-            custom_objects={
-                'AttentionGate': AttentionGate,
-                'combined_loss': combined_loss,
-                'dice_coefficient': dice_coefficient
-            },
-            compile=False
-        )
-        print("EcoWatch Attention U-Net Loaded Successfully")
-    except Exception as e:
-        print(f"Model Load Error: {e}")
-else:
-    print(f"Error: {MODEL_NAME} not found in backend folder")
-
-#4. API ENDPOINT
-
-@app.get("/analyze")
-async def analyze(lat: float, lon: float):
-    mock_ndvi_input = np.random.rand(1, 64, 64, 1).astype("float32")
-
-    if model:
-        prediction = model.predict(mock_ndvi_input, verbose=0)
-        defor_fraction = float(np.mean(prediction > 0.5))
-        confidence = float(np.max(prediction))
-    else:
-        defor_fraction, confidence = 0.0, 0.0
-
-    return {
-        "status": "success" if model else "error",
-        "latitude": lat,
-        "longitude": lon,
-        "deforestation_index": round(defor_fraction, 4),
-        "model_confidence": round(confidence, 4),
-        "architecture": "Attention U-Net",
-        "message": "Forest Intelligence Fetch Complete"
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "area": {
+                        "west": 92.930,
+                        "south": 23.150,
+                        "east": 92.950,
+                        "north": 23.170,
+                    },
+                    "before": {"start": "2024-01-01", "end": "2024-03-31"},
+                    "after": {"start": "2026-01-01", "end": "2026-03-31"},
+                }
+            ]
+        }
     }
 
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+
+def error(status_code, code, message):
+    return JSONResponse(
+        status_code=status_code,
+        content={"status": "error", "code": code, "message": message},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError):
+    return error(400, "bad_request", "The area or dates are missing or wrong.")
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "model_loaded": False,
+        "earth_engine_connected": state["earth_engine"],
+    }
+
+
+@app.post("/analyze")
+def analyze(body: AnalyzeRequest):
+    area = body.area
+    if area.west >= area.east or area.south >= area.north:
+        return error(400, "bad_request", "The box on the map is not valid.")
+
+    middle = math.radians((area.south + area.north) / 2)
+    height_km = (area.north - area.south) * 111.32
+    width_km = (area.east - area.west) * 111.32 * math.cos(middle)
+    if max(height_km, width_km) > MAX_SIDE_KM:
+        return error(400, "area_too_large", "Choose a box up to 5 km x 5 km.")
+
+    before, after = body.before, body.after
+    if not (before.start <= before.end < after.start <= after.end):
+        return error(
+            400,
+            "bad_request",
+            "Each period must start before it ends, and 'before' must come first.",
+        )
+
+    if not state["earth_engine"]:
+        return error(
+            503, "earth_engine_unavailable", "Satellite service is not available."
+        )
+
+    try:
+        return run_analysis(
+            area.model_dump(),
+            (before.start, before.end),
+            (after.start, after.end),
+        )
+    except TooCloudyError:
+        return error(
+            422,
+            "too_cloudy",
+            "No clear enough pictures for these dates. Try different dates.",
+        )
+    except Exception:
+        log.exception("Analysis failed")
+        return error(
+            503,
+            "earth_engine_unavailable",
+            "The satellite analysis failed. Please try again.",
+        )
